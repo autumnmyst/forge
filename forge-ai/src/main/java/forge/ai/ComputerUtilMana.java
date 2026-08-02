@@ -1167,8 +1167,10 @@ public class ComputerUtilMana {
             if (test && floatingManaSpent != null) {
                 floatingManaSpent.addAll(manaSpentToPay);
             }
-            manapool.refundMana(manaSpentToPay);
             if (test) {
+                // Quietly: nothing was really spent, so nothing is really being gained
+                // back. See the note on the refund below.
+                manapool.refundManaQuietly(manaSpentToPay);
                 resetPayment(paymentList);
                 // TODO should probably only record when canPlayAndPayFor
                 // TODO doesn't count multiple copies filtered by dedupeCards
@@ -1178,6 +1180,7 @@ public class ComputerUtilMana {
                     unpaid.add(cost);
                 }
             } else {
+                manapool.refundMana(manaSpentToPay);
                 System.out.println("ComputerUtilMana: payManaCost() cost was not paid for " + sa + " (" +  sa.getHostCard().getName() + "). Didn't find what to pay for " + toPay);
                 if (VetoLog.isEnabled()) {
                     // what the payer could use, for the report: the estimate said yes and the payer did not find it
@@ -1210,7 +1213,12 @@ public class ComputerUtilMana {
             if (floatingManaSpent != null) {
                 floatingManaSpent.addAll(manaSpentToPay);
             }
-            manapool.refundMana(manaSpentToPay);
+            // Quietly. A test payment takes mana out of the pool and puts it straight
+            // back, leaving it exactly as it was - but announcing that as mana gained
+            // fires everything that listens for a gain. This runs whenever the auto-tap
+            // plan is worked out, so with floating mana every action set the pool
+            // flashing.
+            manapool.refundManaQuietly(manaSpentToPay);
             resetPayment(paymentList);
         }
 

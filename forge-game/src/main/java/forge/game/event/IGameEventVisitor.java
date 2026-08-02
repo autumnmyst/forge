@@ -41,8 +41,10 @@ public interface IGameEventVisitor<T> {
     default T visit(GameEventShuffle event) { return null; }
     default T visit(GameEventSpeedChanged event) { return null; }
     default T visit(GameEventSpellAbilityCast event) { return null; }
+    default T visit(GameEventSpellResolving event) { return null; }
     default T visit(GameEventSpellResolved event) { return null; }
     default T visit(GameEventSpellRemovedFromStack event) { return null; }
+    default T visit(GameEventReplacementApplied event) { return null; }
     default T visit(GameEventSprocketUpdate event) { return null; }
     default T visit(GameEventSurveil event) { return null; }
     default T visit(GameEventTokenCreated event) { return null; }
