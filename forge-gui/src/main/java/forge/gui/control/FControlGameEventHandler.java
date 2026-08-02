@@ -167,7 +167,11 @@ public class FControlGameEventHandler extends IGameEventVisitor.Base<Void> {
             // Mobile animations play their own sounds when they start.
             return;
         }
-        SoundSystem.instance.receiveEvent(ev);
+        // Offered to the GUI first so a display that paces itself can play the clip when
+        // the event is shown rather than when it happened.
+        if (!matchController.deferGameEventSound(() -> SoundSystem.instance.receiveEvent(ev))) {
+            SoundSystem.instance.receiveEvent(ev);
+        }
     }
 
     private Void processEvent() {
