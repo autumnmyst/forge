@@ -160,6 +160,9 @@ public class FControlGameEventHandler implements IGameEventVisitor<Void> {
 
     @Subscribe
     public void receiveGameEvent(final GameEvent ev) {
+        // Hand the GUI the untouched event first. Everything below this line coalesces,
+        // so this is the only place an animation can see the individual steps.
+        matchController.receiveRawGameEvent(ev);
         ev.visit(this);
         if (matchController.isLibgdxPort() && FModel.getPreferences().getPrefBoolean(FPref.UI_COIN_DICE_ANIMATION)
                 && ((ev instanceof GameEventRollDie roll && roll.planar() != null)

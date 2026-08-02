@@ -54,6 +54,7 @@ import forge.game.card.Card;
 import forge.game.card.CardView;
 import forge.game.card.CardView.CardStateView;
 import forge.game.combat.CombatView;
+import forge.game.event.GameEvent;
 import forge.game.event.GameEventSpellAbilityCast;
 import forge.game.event.GameEventSpellRemovedFromStack;
 import forge.game.keyword.Keyword;
@@ -114,6 +115,7 @@ import forge.screens.match.controllers.CPrompt;
 import forge.screens.match.controllers.CStack;
 import forge.screens.match.menus.CMatchUIMenus;
 import forge.screens.match.views.VDrawOfferDialog;
+import forge.screens.match.animation.MatchAnimator;
 import forge.screens.match.views.VField;
 import forge.screens.match.views.VHand;
 import forge.toolbox.FButton;
@@ -167,6 +169,7 @@ public final class CMatchUI
     private final CMatchUIMenus menus = new CMatchUIMenus(this);
     private final Map<EDocID, IVDoc<? extends ICDoc>> myDocs;
     private final TargetingOverlay targetingOverlay = new TargetingOverlay(this);
+    private final MatchAnimator animator = new MatchAnimator(this);
 
     private FCollectionView<PlayerView> sortedPlayers;
     private final Map<String, String> avatarImages = new HashMap<>();
@@ -353,7 +356,7 @@ public final class CMatchUI
     public CDock getCDock() {
         return cDock;
     }
-    CPrompt getCPrompt() {
+    public CPrompt getCPrompt() {
         return cPrompt;
     }
     /** True if either prompt input button (OK/Cancel) is currently enabled. */
@@ -440,6 +443,9 @@ public final class CMatchUI
         final List<VField> fields = new ArrayList<>();
         Singletons.getView().getLpnDocument().add(targetingOverlay.getPanel(), FView.TARGETING_LAYER);
         targetingOverlay.getPanel().setSize(Singletons.getControl().getDisplaySize());
+        Singletons.getView().getLpnDocument().add(animator.getPanel(), FView.ANIMATION_LAYER);
+        animator.getPanel().setSize(Singletons.getControl().getDisplaySize());
+        animator.refreshPrefs();
 
         int i = 0;
         for (final PlayerView p : sortedPlayers) {
@@ -519,6 +525,16 @@ public final class CMatchUI
         }
         return null;
     }
+
+    public MatchAnimator getAnimator() {
+        return animator;
+    }
+
+    @Override
+    public void receiveRawGameEvent(final GameEvent event) {
+        animator.receiveGameEvent(event);
+    }
+
 
     @Override
     public void setCard(final CardView c) {
@@ -731,6 +747,12 @@ public final class CMatchUI
 
     @Override
     public void setSelection(final Selection selection) {
+        // When the player is about to pick things off the board, the board has to be
+        // showing the truth, so anything still queued jumps to its end state now. Every
+        // prompt sends a selection, so only one that offers something to pick counts.
+        if (!selection.cards().isEmpty() || !selection.targets().isEmpty()) {
+            animator.skipAll();
+        }
         final Selection prev = getSelection();
         super.setSelection(selection);
         final boolean cardsChanged = !prev.cards().equals(selection.cards());
@@ -1368,6 +1390,8 @@ public final class CMatchUI
     public void afterGameEnd() {
         super.afterGameEnd();
         hideAffectedCards();
+        animator.dispose();
+        Singletons.getView().getLpnDocument().remove(animator.getPanel());
         Singletons.getView().getLpnDocument().remove(targetingOverlay.getPanel());
         if (tutorialOverlay != null) {
             tutorialOverlay.detach();
