@@ -55,6 +55,14 @@ public abstract class GuiDownloadService implements Runnable {
 
     private static final int TIMEOUT_MS = 15_000;
 
+    /**
+     * Separator used to pack multiple candidate URLs into a single map value.
+     * The downloader tries each candidate in order until one succeeds, mirroring
+     * the on-demand ImageFetcher's fallback behaviour. Tabs never appear in URLs,
+     * so single-URL callers are unaffected.
+     */
+    public static final String URL_SEPARATOR = "\t";
+
     public enum Failure { NOT_FOUND, RATE_LIMITED, SERVER_ERROR, NO_CONNECTION, OTHER }
 
     //Components passed from GUI component displaying download
@@ -259,124 +267,43 @@ public abstract class GuiDownloadService implements Runnable {
         int totalCount = files.size();
 
         for (Entry<String, String> kv : files.entrySet()) {
-            boolean isJPG = true;
-            boolean isLogged = false;
-            boolean fullborder = false;
             if (cancel) {//stop prevent sleep
                 GuiBase.getInterface().preventSystemSleep(false);
                 break; }
 
             count++;
-            Failure failure = Failure.OTHER;
-            String url = kv.getValue();
 
             String decodedKey = decodeURL(kv.getKey());
-            File fileDest = new File(decodedKey);
-            final String filePath = fileDest.getPath();
+            final String filePath = new File(decodedKey).getPath();
             final String subLastIndex = filePath.contains("pics") ? "\\pics\\" : filePath.contains("skins") ? "\\"+FileUtil.getParent(filePath)+"\\" : "\\db\\";
 
             System.out.println(count + "/" + totalCount + " - .." + filePath.substring(filePath.lastIndexOf(subLastIndex)+1));
 
-            try {
-                final File base = fileDest.getParentFile();
-                if (ScryfallRateLimiter.isApiUrl(url)) {
-                    // Wait out an active cooldown rather than skipping -- this is a background,
-                    // cancelable bulk run, so it's worth pausing to actually finish downloading
-                    // instead of racing through the rest of a large queue in skip-only mode.
-                    ScryfallRateLimiter.awaitCooldownCleared(() -> cancel, this::reportStatus);
+            // Try each candidate URL in order until one succeeds. Most callers supply a single
+            // URL; card images add fallbacks so an image one source lacks still resolves.
+            boolean saved = false;
+            Failure failure = null;
+            for (String url : kv.getValue().split(URL_SEPARATOR)) {
+                if (url.isEmpty()) {
+                    continue;
                 }
-                if (!cancel && FileUtil.ensureDirectoryExists(base)) { //ensure destination directory exists
-                    HttpURLConnection conn = openConnection(url, p);
-                    // only allow redirections to consume Scryfall API
-                    if (ScryfallRateLimiter.isApiUrl(url)) {
-                        conn.setInstanceFollowRedirects(true);
-                        ScryfallRateLimiter.acquire(url);
-                    }
-                    conn.connect();
-
-                    //if .full file is not found try fullborder
-                    if ((conn.getResponseCode() == HttpURLConnection.HTTP_NOT_FOUND) && (url.contains(".full.jpg")))
-                    {
-                        fullborder = true;
-                        conn.disconnect();
-                        url = TextUtil.fastReplace(url, ".full.jpg", ".fullborder.jpg");
-                        conn = openConnection(url, p);
-                        conn.connect();
-                    }
-
-                    // if file is not found and this is a JPG, give PNG a shot...
-                    if ((conn.getResponseCode() == HttpURLConnection.HTTP_NOT_FOUND) && (url.endsWith(".jpg"))) {
-                        fullborder = false;
-                        isJPG = false;
-                        conn.disconnect();
-                        if(url.contains("/images/")){
-                            isLogged = true;
-                            System.out.println("File not found: .." + url.substring(url.lastIndexOf("/images/")+1));
-                        }
-                        url = url.substring(0,url.length() - 4) + ".png";
-                        conn = openConnection(TextUtil.fastReplace(url, ".fullborder.", ".full."), p);
-                        conn.connect();
-                    }
-
-                    if (fullborder) {
-                        fileDest = new File(TextUtil.fastReplace(decodedKey, ".full.jpg", ".fullborder.jpg"));
-                    }
-
-                    switch (conn.getResponseCode()) {
-                    case HttpURLConnection.HTTP_OK:
-                        // moved into place once complete, so closing Forge mid-file leaves no cut-off image
-                        final Path tmp = Paths.get(fileDest.getPath() + ".part");
-                        try (InputStream inputStream = conn.getInputStream()) {
-                            Files.copy(inputStream, tmp, StandardCopyOption.REPLACE_EXISTING);
-                        }
-                        File saved = ImageUtil.isWebp(tmp.toFile())
-                                ? new File(ImageKeys.withExtension(fileDest.getPath(), ".webp")) : fileDest;
-                        Files.move(tmp, saved.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                        failure = null;
-                        break;
-                    case HttpURLConnection.HTTP_NOT_FOUND:
-                        failure = Failure.NOT_FOUND;
-                        conn.disconnect();
-                        if(url.contains("/images/") && !isJPG && !isLogged)
-                            System.out.println("File not found: .." + url.substring(url.lastIndexOf("/images/")+1));
-                        break;
-                    case 429:
-                        failure = Failure.RATE_LIMITED;
-                        ScryfallRateLimiter.noteIfRateLimited(429, url, conn.getHeaderField("Retry-After"));
-                        conn.disconnect();
-                        break;
-                    default:
-                        failure = conn.getResponseCode() >= 500 ? Failure.SERVER_ERROR
-                                : conn.getResponseCode() < 400 ? Failure.NOT_FOUND : Failure.OTHER;
-                        conn.disconnect();
-                        System.out.println("  Connection failed for url: " + url);
-                        break;
-                    }
-                } else if (!cancel) {
-                    System.out.println("  Can't create folder: " + base.getAbsolutePath());
+                Failure attempt = attemptDownload(url, decodedKey, p);
+                if (attempt == null) {
+                    saved = true;
+                    break;
+                }
+                // Keep the most telling reason: a retryable failure on one candidate
+                // says more than a fallback that simply doesn't have the image.
+                if (failure == null || failure == Failure.NOT_FOUND) {
+                    failure = attempt;
+                }
+                if (cancel) {
+                    break;
                 }
             }
-            catch (final ConnectException ce) {
-                failure = Failure.NO_CONNECTION;
-                System.out.println("  Connection refused for url: " + url);
-            }
-            catch (final MalformedURLException mURLe) {
-                System.out.println("  Error - possibly missing URL for: " + fileDest.getName());
-            }
-            catch (final SocketException | SocketTimeoutException | UnknownHostException ex) {
-                failure = Failure.NO_CONNECTION;
-                Logger.error(ex, "Error downloading pictures");
-            }
-            catch (final FileNotFoundException fnfe) {
-                String formatStr = "  Error - the LQ picture %s could not be found on the server. [%s] - %s";
-                System.out.printf((formatStr) + "%n", fileDest.getName(), url, fnfe.getMessage());
-            }
-            catch (final Exception ex) {
-                Logger.error(ex, "Error downloading pictures");
-            }
 
-            if (failure != null) {
-                failures.put(kv.getKey(), failure);
+            if (!saved) {
+                failures.put(kv.getKey(), failure != null ? failure : Failure.OTHER);
             }
             update(count);
         }
@@ -384,15 +311,131 @@ public abstract class GuiDownloadService implements Runnable {
         GuiBase.getInterface().preventSystemSleep(false);
     }
 
+    /** Attempts a single URL. Returns null if the file was saved, otherwise why it was not. */
+    private Failure attemptDownload(String url, String decodedKey, Proxy p) {
+        boolean isJPG = true;
+        boolean isLogged = false;
+        boolean fullborder = false;
+        Failure failure = Failure.OTHER;
+        File fileDest = new File(decodedKey);
+
+        try {
+            final File base = fileDest.getParentFile();
+            if (ScryfallRateLimiter.isApiUrl(url)) {
+                // Wait out an active cooldown rather than skipping -- this is a background,
+                // cancelable bulk run, so it's worth pausing to actually finish downloading
+                // instead of racing through the rest of a large queue in skip-only mode.
+                ScryfallRateLimiter.awaitCooldownCleared(() -> cancel, this::reportStatus);
+            }
+            if (!cancel && FileUtil.ensureDirectoryExists(base)) { //ensure destination directory exists
+                HttpURLConnection conn = openConnection(url, p);
+                // only allow redirections to consume Scryfall API
+                if (ScryfallRateLimiter.isApiUrl(url)) {
+                    conn.setInstanceFollowRedirects(true);
+                    ScryfallRateLimiter.acquire(url);
+                }
+                conn.connect();
+
+                //if .full file is not found try fullborder
+                if ((conn.getResponseCode() == HttpURLConnection.HTTP_NOT_FOUND) && (url.contains(".full.jpg")))
+                {
+                    fullborder = true;
+                    conn.disconnect();
+                    url = TextUtil.fastReplace(url, ".full.jpg", ".fullborder.jpg");
+                    conn = openConnection(url, p);
+                    conn.connect();
+                }
+
+                // if file is not found and this is a JPG, give PNG a shot...
+                if ((conn.getResponseCode() == HttpURLConnection.HTTP_NOT_FOUND) && (url.endsWith(".jpg"))) {
+                    fullborder = false;
+                    isJPG = false;
+                    conn.disconnect();
+                    if(url.contains("/images/")){
+                        isLogged = true;
+                        System.out.println("File not found: .." + url.substring(url.lastIndexOf("/images/")+1));
+                    }
+                    url = url.substring(0,url.length() - 4) + ".png";
+                    conn = openConnection(TextUtil.fastReplace(url, ".fullborder.", ".full."), p);
+                    conn.connect();
+                }
+
+                if (fullborder) {
+                    fileDest = new File(TextUtil.fastReplace(decodedKey, ".full.jpg", ".fullborder.jpg"));
+                }
+
+                switch (conn.getResponseCode()) {
+                case HttpURLConnection.HTTP_OK:
+                    // moved into place once complete, so closing Forge mid-file leaves no cut-off image
+                    final Path tmp = Paths.get(fileDest.getPath() + ".part");
+                    try (InputStream inputStream = conn.getInputStream()) {
+                        Files.copy(inputStream, tmp, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    final File saved = ImageUtil.isWebp(tmp.toFile())
+                            ? new File(ImageKeys.withExtension(fileDest.getPath(), ".webp")) : fileDest;
+                    Files.move(tmp, saved.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    failure = null;
+                    break;
+                case HttpURLConnection.HTTP_NOT_FOUND:
+                    failure = Failure.NOT_FOUND;
+                    conn.disconnect();
+                    if(url.contains("/images/") && !isJPG && !isLogged)
+                        System.out.println("File not found: .." + url.substring(url.lastIndexOf("/images/")+1));
+                    break;
+                case 429:
+                    failure = Failure.RATE_LIMITED;
+                    ScryfallRateLimiter.noteIfRateLimited(429, url, conn.getHeaderField("Retry-After"));
+                    conn.disconnect();
+                    break;
+                default:
+                    failure = conn.getResponseCode() >= 500 ? Failure.SERVER_ERROR
+                            : conn.getResponseCode() < 400 ? Failure.NOT_FOUND : Failure.OTHER;
+                    conn.disconnect();
+                    System.out.println("  Connection failed for url: " + url);
+                    break;
+                }
+            } else if (!cancel) {
+                System.out.println("  Can't create folder: " + base.getAbsolutePath());
+            }
+        }
+        catch (final ConnectException ce) {
+            failure = Failure.NO_CONNECTION;
+            System.out.println("  Connection refused for url: " + url);
+        }
+        catch (final MalformedURLException mURLe) {
+            System.out.println("  Error - possibly missing URL for: " + fileDest.getName());
+        }
+        catch (final SocketException | SocketTimeoutException | UnknownHostException ex) {
+            failure = Failure.NO_CONNECTION;
+            Logger.error(ex, "Error downloading pictures");
+        }
+        catch (final FileNotFoundException fnfe) {
+            String formatStr = "  Error - the LQ picture %s could not be found on the server. [%s] - %s";
+            System.out.printf((formatStr) + "%n", fileDest.getName(), url, fnfe.getMessage());
+        }
+        catch (final Exception ex) {
+            Logger.error(ex, "Error downloading pictures");
+        }
+        return failure;
+    }
+
     private static HttpURLConnection openConnection(String url, Proxy proxy) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection(proxy);
-        // Scryfall asks for a descriptive User-Agent and rate-limits harder without one.
-        conn.setRequestProperty("User-Agent", GuiBase.getInterface().getUserAgent());
+        identify(conn);
         // don't allow redirections here -- they indicate 'file not found' on the server
         conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout(TIMEOUT_MS);
         conn.setReadTimeout(TIMEOUT_MS);
         return conn;
+    }
+
+    /**
+     * Scryfall asks every request to carry a descriptive User-Agent naming the application,
+     * plus an Accept header, and rate-limits harder without them. See https://scryfall.com/docs/api.
+     */
+    protected static void identify(final HttpURLConnection conn) {
+        conn.setRequestProperty("User-Agent", GuiBase.getInterface().getUserAgent());
+        conn.setRequestProperty("Accept", "*/*");
     }
 
     @SuppressWarnings("deprecation")

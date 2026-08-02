@@ -210,6 +210,26 @@ public class ImageUtil {
     }
 
     public static String getScryfallDownloadUrl(PaperCard cp, String face, String setCode, String langCode, boolean useArtCrop) {
+        return getScryfallDownloadUrl(cp, face, setCode, langCode, useArtCrop, "grid");
+    }
+
+    /**
+     * @param imageVersion Scryfall image version to request when not using art crop,
+     *                     e.g. {@code "grid"} for standard resolution or {@code "png"}
+     *                     for the highest resolution Scryfall offers.
+     */
+    public static String getScryfallDownloadUrl(PaperCard cp, String face, String setCode, String langCode, boolean useArtCrop, String imageVersion) {
+        return getScryfallDownloadUrl(cp, face, setCode, langCode, useArtCrop, imageVersion, false);
+    }
+
+    /**
+     * @param meldUseOwnNumber for a meld back face, derive the collector number from this
+     *                         card rather than from its meld partner. Scryfall numbers the
+     *                         meld result after one half of the pair, but which half varies
+     *                         by set (EMN/INR use the partner, SIR uses this card), so
+     *                         callers that can try more than one URL should try both.
+     */
+    public static String getScryfallDownloadUrl(PaperCard cp, String face, String setCode, String langCode, boolean useArtCrop, String imageVersion, boolean meldUseOwnNumber) {
         final Pattern funnyCardCollectorNumberPattern = Pattern.compile("^F\\d+[a-z]?");
         String editionCode;
         if (setCode != null && !setCode.isEmpty())
@@ -233,14 +253,32 @@ public class ImageUtil {
             cardCollectorNumber = cardCollectorNumber.substring(1);
         }
 
-        String versionParam = useArtCrop ? "art" : "grid";
+        // Some Forge sets are groupings that don't exist on Scryfall (e.g. Resale Promos),
+        // so their printings declare where the image really lives.
+        StaticData data = StaticData.instance();
+        if (data != null) {
+            CardEdition ownEdition = data.getEditions().get(cp.getEdition());
+            if (ownEdition != null) {
+                String[] override = ownEdition.getScryfallOverride(cp.getCollectorNumber());
+                if (override != null) {
+                    editionCode = override[0];
+                    cardCollectorNumber = override[1];
+                }
+            }
+        }
+
+        String versionParam = useArtCrop ? "art" : imageVersion;
         String faceParam = "";
 
         if (cp.getRules().getSplitType() == CardSplitType.Meld) {
             if (face.equals("back")) {
-                cardCollectorNumber = getMeldResultCollectorNumber(cp);
-                if (cardCollectorNumber == null) {
-                    return null;
+                if (meldUseOwnNumber) {
+                    cardCollectorNumber = cardCollectorNumber.replaceAll("(\\d+)([sp]?)", "$1b$2");
+                } else {
+                    cardCollectorNumber = getMeldResultCollectorNumber(cp);
+                    if (cardCollectorNumber == null) {
+                        return null;
+                    }
                 }
             }
 
@@ -274,7 +312,16 @@ public class ImageUtil {
     }
 
     public static String getScryfallTokenDownloadUrl(String collectorNumber, String setCode, String langCode, String faceParam) {
-        String versionParam = "grid";
+        return getScryfallTokenDownloadUrl(collectorNumber, setCode, langCode, faceParam, "grid");
+    }
+
+    /**
+     * @param imageVersion Scryfall image version to request, e.g. {@code "grid"}
+     *                     for standard resolution or {@code "png"} for the highest
+     *                     resolution Scryfall offers.
+     */
+    public static String getScryfallTokenDownloadUrl(String collectorNumber, String setCode, String langCode, String faceParam, String imageVersion) {
+        String versionParam = imageVersion;
         if (!faceParam.isEmpty()) {
             faceParam = (faceParam.equals("back") ? "&face=back" : "&face=front");
         }
