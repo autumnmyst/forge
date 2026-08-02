@@ -625,7 +625,7 @@ public class PhaseHandler implements IHasForgeLog {
                 success = CombatUtil.validateAttackers(combat);
                 if (!success) {
                     for (final Player attacker : getActivePlayers()) {
-                        Objects.requireNonNullElse(attacker.getDeclaresAttackers(), attacker).getController().notifyOfValue(null, null, "Attack declaration invalid");
+                        Objects.requireNonNullElse(attacker.getDeclaresAttackers(), attacker).getController().notifyOfError("Attack declaration invalid");
                     }
                     continue;
                 }
@@ -794,7 +794,7 @@ public class PhaseHandler implements IHasForgeLog {
                 teamError = defendingTeam.size() > 1 ? CombatUtil.validateTeamBlock(combat, p) : null;
                 if (teamError != null) {
                     for (final Player defender : defendingTeam) {
-                        Objects.requireNonNullElse(defender.getDeclaresBlockers(), defender).getController().notifyOfValue(null, null, teamError);
+                        Objects.requireNonNullElse(defender.getDeclaresBlockers(), defender).getController().notifyOfError(teamError);
                     }
                 }
             } while (teamError != null);
