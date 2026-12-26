@@ -113,6 +113,15 @@ jobs:
           fi
           ls -la release/
 
+      # The release action only sets the tag when it first creates it, so without
+      # this the tag - and the release's commit and source archives with it - stays
+      # on whichever commit the release was first made from. Moved only once the
+      # assets exist, so a failed build leaves the previous snapshot intact.
+      - name: Move the snapshot tag to this build
+        run: |
+          git tag -f "$SNAPSHOT_TAG" "${{ steps.info.outputs.sha }}"
+          git push -f origin "refs/tags/$SNAPSHOT_TAG"
+
       - name: Publish rolling snapshot release
         uses: softprops/action-gh-release@v3
         with:
