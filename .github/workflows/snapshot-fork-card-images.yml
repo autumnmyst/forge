@@ -37,7 +37,7 @@ jobs:
     steps:
       # No explicit ref: a push builds the pushed commit, and a manual dispatch
       # builds the branch head. Both are what we want.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Fetch history for changelog
         # The changelog plugin diffs against the most recent forge-* tag. The
@@ -58,7 +58,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           java-version: '17'
           distribution: 'temurin'
@@ -114,7 +114,7 @@ jobs:
           ls -la release/
 
       - name: Publish rolling snapshot release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.SNAPSHOT_TAG }}
           target_commitish: ${{ env.SNAPSHOT_BRANCH }}
