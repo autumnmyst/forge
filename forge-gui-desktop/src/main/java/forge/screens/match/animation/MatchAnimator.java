@@ -378,6 +378,7 @@ public final class MatchAnimator {
             System.out.println("[anim] zoneChange " + card.getName() + " id=" + card.getId()
                     + " " + from + " -> " + to);
         }
+        AnimationStep arrival = null;
         synchronized (this) {
             // Only the two ends of the battlefield matter: something arriving gets
             // particles run to it, something leaving fades out.
@@ -400,19 +401,17 @@ public final class MatchAnimator {
                 // Everything the arrival goes on to trigger is announced after this, so it
                 // queues after this, and the ordering holds however far the game runs
                 // ahead of the display.
-                final AnimationStep arrival = arrivalStep(card, from);
+                final AnimationStep step = arrivalStep(card, from);
                 // Kept hold of so anything that happened to this card before it got here
                 // can be hung off its arrival rather than played over an empty slot.
                 final int id = card.getId();
-                pendingArrivals.put(id, arrival);
-                arrival.then(() -> {
+                pendingArrivals.put(id, step);
+                step.then(() -> {
                     synchronized (MatchAnimator.this) {
-                        pendingArrivals.remove(id, arrival);
+                        pendingArrivals.remove(id, step);
                     }
                 });
-                queue.enqueue(arrival);
-                clock.start();
-                FThreads.invokeInEdtLater(() -> claimAwaitingPanel(card, from));
+                arrival = step;
                 if (from == ZoneType.Hand) {
                     // A land. Recorded so that its hand panel going is understood as the
                     // start of an arrival rather than as a death, whichever of the arrival
@@ -425,6 +424,18 @@ public final class MatchAnimator {
                     departures++;
                 }
             }
+        }
+        // Queued once this lock is let go, never while holding it. The queue runs its
+        // hooks under its own lock, and the board refreshes among them take this one -
+        // onPanelRemoved, onPanelsAdded, the arrival above clearing itself out - so
+        // enqueueing from in here took the two locks in the opposite order to the EDT,
+        // and a refresh playing as a card entered could hang the game thread and the
+        // display on each other. Nothing is lost by waiting: this is still the game
+        // thread, and the next event cannot be queued until this one returns.
+        if (arrival != null) {
+            queue.enqueue(arrival);
+            clock.start();
+            FThreads.invokeInEdtLater(() -> claimAwaitingPanel(card, from));
         }
     }
 
