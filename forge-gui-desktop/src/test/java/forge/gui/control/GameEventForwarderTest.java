@@ -17,11 +17,14 @@ import forge.ai.AITest;
 import forge.ai.ComputerUtil;
 import forge.game.Game;
 import forge.game.card.Card;
+import forge.game.combat.Combat;
 import forge.game.event.GameEvent;
 import forge.game.event.GameEventAttackersDeclared;
 import forge.game.event.GameEventBlockersDeclared;
 import forge.game.event.GameEventCardChangeZone;
+import forge.game.event.GameEventCardCounters;
 import forge.game.event.GameEventCardDamaged;
+import forge.game.event.GameEventCardStatsChanged;
 import forge.game.event.GameEventLandPlayed;
 import forge.game.event.GameEventPlayerDamaged;
 import forge.game.event.GameEventSpellAbilityCast;
@@ -34,14 +37,22 @@ import forge.gui.interfaces.IGuiGame;
 
 /** What a batch sent to a remote client holds, cut by the real forwarder from a real game. */
 public class GameEventForwarderTest extends AITest {
-    /** A batch's events, and where every card was when it was cut, which is the state sent with it. */
-    private record Batch(List<GameEvent> events, Map<Integer, ZoneType> zones) {
+    /** A batch's events, and where every card was and what was in combat when it was cut, which is the state sent with it. */
+    private record Batch(List<GameEvent> events, Map<Integer, ZoneType> zones, Set<Integer> inCombat) {
         boolean has(final Class<? extends GameEvent> kind) {
             return events.stream().anyMatch(kind::isInstance);
         }
 
         boolean onBattlefield(final Card card) {
             return zones.get(card.getId()) == ZoneType.Battlefield;
+        }
+
+        boolean fighting(final Card card) {
+            return inCombat.contains(card.getId());
+        }
+
+        boolean damages(final Card target) {
+            return events.stream().anyMatch(e -> e instanceof GameEventCardDamaged d && d.card().getId() == target.getId());
         }
 
         boolean moves(final int card) {
@@ -56,12 +67,19 @@ public class GameEventForwarderTest extends AITest {
         final Map<Integer, ZoneType> zonesAtStart;
         final GameEventForwarder forwarder;
 
-        @SuppressWarnings("unchecked")
         Sent(final Game game) {
+            this(game, false);
+        }
+
+        /** {@code moments}: whether the GUI asks for a batch to be cut at each moment, as one sent the state with each batch does. */
+        @SuppressWarnings("unchecked")
+        Sent(final Game game, final boolean moments) {
             zonesAtStart = zonesOf(game);
             final IGuiGame gui = (IGuiGame) Proxy.newProxyInstance(IGuiGame.class.getClassLoader(), new Class<?>[] { IGuiGame.class }, (proxy, method, args) -> {
                 if ("handleGameEvents".equals(method.getName())) {
-                    batches.add(new Batch(List.copyOf((List<GameEvent>) args[0]), zonesOf(game)));
+                    batches.add(new Batch(List.copyOf((List<GameEvent>) args[0]), zonesOf(game), combatantsOf(game)));
+                } else if ("cutsBatchesAtMoments".equals(method.getName())) {
+                    return moments;
                 }
                 return null;
             });
@@ -83,6 +101,16 @@ public class GameEventForwarderTest extends AITest {
             }
             return -1;
         }
+    }
+
+    private static Set<Integer> combatantsOf(final Game game) {
+        final Set<Integer> ids = new HashSet<>();
+        final Combat combat = game.getCombat();
+        if (combat != null) {
+            combat.getAttackers().forEach(c -> ids.add(c.getId()));
+            combat.getAllBlockers().forEach(c -> ids.add(c.getId()));
+        }
+        return ids;
     }
 
     private static Map<Integer, ZoneType> zonesOf(final Game game) {
@@ -230,6 +258,10 @@ public class GameEventForwarderTest extends AITest {
 
     /** Two turns in which lands are played, spells cast, tokens made, cards drawn and a hand discarded down to size. */
     private Sent twoBusyTurns() {
+        return twoBusyTurns(false);
+    }
+
+    private Sent twoBusyTurns(final boolean moments) {
         final Game game = initAndCreateGame();
         for (final Player player : game.getPlayers()) {
             addCards("Mountain", 3, player);
@@ -243,7 +275,7 @@ public class GameEventForwarderTest extends AITest {
             fillLibrary(player, 10);
         }
         game.getAction().checkStateEffects(true);
-        final Sent sent = new Sent(game);
+        final Sent sent = new Sent(game, moments);
         playUntilNextTurn(game);
         playUntilNextTurn(game);
         sent.forwarder.flush();
@@ -253,8 +285,16 @@ public class GameEventForwarderTest extends AITest {
     // Fails if an event is dropped, sent twice or sent out of order, so a sound, a log line or an animation is lost or misplaced
     @Test
     public void everyEventIsSentOnceAndInOrder() {
-        final Sent sent = twoBusyTurns();
+        assertEveryEventSentOnceAndInOrder(twoBusyTurns());
+    }
 
+    // The same, with a batch cut at every moment as well
+    @Test
+    public void everyEventIsSentOnceAndInOrderWhenCutAtMoments() {
+        assertEveryEventSentOnceAndInOrder(twoBusyTurns(true));
+    }
+
+    private static void assertEveryEventSentOnceAndInOrder(final Sent sent) {
         final List<GameEvent> received = new ArrayList<>();
         sent.batches.forEach(batch -> received.addAll(batch.events()));
         AssertJUnit.assertTrue("the turns were busy", sent.fired.size() > 40);
@@ -267,8 +307,40 @@ public class GameEventForwarderTest extends AITest {
     // Fails if a card is in a new zone in a batch that holds no move for it, so a client has nothing to show it move by
     @Test
     public void aCardChangesZoneOnlyInABatchThatSaysSo() {
-        final Sent sent = twoBusyTurns();
+        assertZoneChangesOnlyWithTheirMoves(twoBusyTurns(), BUSY_TURN_ZONES);
+    }
 
+    // The same, with a batch cut at every moment as well: a cut in the middle of a move must not send its card's new zone without it
+    @Test
+    public void aCardChangesZoneOnlyInABatchThatSaysSoWhenCutAtMoments() {
+        assertZoneChangesOnlyWithTheirMoves(twoBusyTurns(true), BUSY_TURN_ZONES);
+    }
+
+    // Fails if a batch is cut after a card is put in its new zone but before its move is announced, which is when
+    // the static abilities it enters under take hold and the counters it enters with are placed
+    @Test
+    public void aCardEnteringWithCountersUnderAnAnthemArrivesWithItsMove() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        addCard("Glorious Anthem", ai);
+        addCards("Forest", 3, ai);
+        addCardToZone("Servant of the Scale", ai, ZoneType.Hand);
+        addCardToZone("Grizzly Bears", ai, ZoneType.Hand);
+        moveToMain2(game, ai);
+        game.getAction().checkStateEffects(true);
+        final Sent sent = new Sent(game, true);
+
+        playUntilNextTurn(game);
+        sent.forwarder.flush();
+
+        AssertJUnit.assertTrue("a counter was placed", sent.fired.stream().anyMatch(GameEventCardCounters.class::isInstance));
+        AssertJUnit.assertTrue("an anthem took hold", sent.fired.stream().anyMatch(GameEventCardStatsChanged.class::isInstance));
+        assertZoneChangesOnlyWithTheirMoves(sent, Set.of(ZoneType.Battlefield, ZoneType.Stack));
+    }
+
+    private static final Set<ZoneType> BUSY_TURN_ZONES = Set.of(ZoneType.Battlefield, ZoneType.Stack, ZoneType.Hand, ZoneType.Graveyard);
+
+    private static void assertZoneChangesOnlyWithTheirMoves(final Sent sent, final Set<ZoneType> expected) {
         final Set<ZoneType> arrivedIn = new HashSet<>();
         Map<Integer, ZoneType> before = sent.zonesAtStart;
         for (int i = 0; i < sent.batches.size(); i++) {
@@ -284,13 +356,22 @@ public class GameEventForwarderTest extends AITest {
             }
             before = batch.zones();
         }
-        AssertJUnit.assertTrue("cards were played, cast, drawn and discarded: " + arrivedIn,
-                arrivedIn.containsAll(Set.of(ZoneType.Battlefield, ZoneType.Stack, ZoneType.Hand, ZoneType.Graveyard)));
+        AssertJUnit.assertTrue("cards arrived in " + expected + ": " + arrivedIn, arrivedIn.containsAll(expected));
     }
 
     // Fails if two things resolve in one batch, or one resolves in the batch it went on the stack in, so a client skips a step of the stack
     @Test
     public void theStackMovesOneStepAtATime() {
+        assertStackMovesOneStepAtATime(false);
+    }
+
+    // The same, with a batch cut at every moment as well
+    @Test
+    public void theStackMovesOneStepAtATimeWhenCutAtMoments() {
+        assertStackMovesOneStepAtATime(true);
+    }
+
+    private void assertStackMovesOneStepAtATime(final boolean moments) {
         final Game game = initAndCreateGame();
         final Player ai = game.getPlayers().get(1);
         addCards("Forest", 2, ai);
@@ -298,7 +379,7 @@ public class GameEventForwarderTest extends AITest {
         addCardToZone("Elvish Visionary", ai, ZoneType.Hand);
         fillLibrary(ai, 5);
         moveToMain2(game, ai);
-        final Sent sent = new Sent(game);
+        final Sent sent = new Sent(game, moments);
 
         playUntilNextTurn(game);
 
@@ -366,6 +447,81 @@ public class GameEventForwarderTest extends AITest {
         final int draw = draw(sent);
         AssertJUnit.assertTrue("the turn changed and its player drew", turn >= 0 && draw >= 0);
         AssertJUnit.assertTrue("the draw is not in an earlier batch than the turn", turn <= draw);
+    }
+
+    // Fails if a sweeper's damage is sent with the deaths it causes, so a client shows each blow landing on a creature already gone
+    @Test
+    public void aBlowIsSentWithTheBoardItLandedOn() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        final Player opponent = game.getPlayers().get(0);
+        addCards("Mountain", 2, ai);
+        final Card bears = addCard("Grizzly Bears", opponent);
+        final Card sweep = addCardToZone("Pyroclasm", ai, ZoneType.Hand);
+        game.getAction().checkStateEffects(true);
+        final Sent sent = new Sent(game, true);
+
+        final SpellAbility cast = sweep.getSpellAbilities().get(0);
+        cast.setActivatingPlayer(ai);
+        AssertJUnit.assertTrue(ComputerUtil.playStack(cast, ai, game));
+        playUntilStackClear(game);
+        game.getPhaseHandler().mainLoopStep();
+
+        int damaged = -1;
+        int died = -1;
+        for (int i = 0; i < sent.batches.size(); i++) {
+            if (damaged < 0 && sent.batches.get(i).damages(bears)) {
+                damaged = i;
+            }
+            if (died < 0 && sent.batches.get(i).moves(bears.getId())) {
+                died = i;
+            }
+        }
+        AssertJUnit.assertTrue("the creature was damaged and died", damaged >= 0 && died >= 0);
+        AssertJUnit.assertTrue("its damage is in an earlier batch than its death", damaged < died);
+        AssertJUnit.assertTrue("it is on the battlefield in the state sent with its damage", sent.batches.get(damaged).onBattlefield(bears));
+        AssertJUnit.assertFalse("and off it in the state sent with its death", sent.batches.get(died).onBattlefield(bears));
+    }
+
+    // Fails if a blow struck in combat is sent with the death that ends its source's part in it, so a client takes it for a spell's
+    @Test
+    public void aCombatBlowIsSentWhileBothSidesAreFighting() {
+        final Game game = initAndCreateGame();
+        final Player ai = game.getPlayers().get(1);
+        final Player opponent = game.getPlayers().get(0);
+        final Card attacker = addCard("Hill Giant", ai);
+        attacker.setSickness(false);
+        final Card blocker = addCard("Elvish Mystic", opponent);
+        // An attack that would kill is one the computer makes, and a chump block is how it survives one
+        opponent.setLife(2, null);
+        game.getAction().checkStateEffects(true);
+        final Sent sent = new Sent(game, true);
+
+        playUntilNextTurn(game);
+
+        int strike = -1;
+        int recoil = -1;
+        int died = -1;
+        for (int i = 0; i < sent.batches.size(); i++) {
+            final Batch batch = sent.batches.get(i);
+            if (strike < 0 && batch.damages(blocker)) {
+                strike = i;
+            }
+            if (recoil < 0 && batch.damages(attacker)) {
+                recoil = i;
+            }
+            if (died < 0 && batch.moves(blocker.getId())) {
+                died = i;
+            }
+        }
+        AssertJUnit.assertTrue("the attacker and its blocker traded blows, and the blocker died", strike >= 0 && recoil >= 0 && died >= 0);
+        for (final int blow : new int[] { strike, recoil }) {
+            final Batch batch = sent.batches.get(blow);
+            AssertJUnit.assertTrue("the attacker is in combat in the state sent with batch " + blow, batch.fighting(attacker));
+            AssertJUnit.assertTrue("the blocker is in combat in the state sent with batch " + blow, batch.fighting(blocker));
+            AssertJUnit.assertTrue("the blocker is on the battlefield in the state sent with batch " + blow, batch.onBattlefield(blocker));
+            AssertJUnit.assertTrue("batch " + blow + " comes before the blocker's death", blow < died);
+        }
     }
 
     private static int draw(final Sent sent) {

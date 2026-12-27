@@ -52,6 +52,11 @@ public class HeadlessNetworkClient implements AutoCloseable, IHasForgeLog {
     private final AtomicLong fullStateSyncsReceived = new AtomicLong(0);
     private final AtomicLong totalDeltaBytes = new AtomicLong(0);
     private final AtomicLong eventStateMismatches = new AtomicLong(0);
+    // Events checked against the board they were shown with, and those that found it as it was not when they happened
+    private final AtomicLong momentsChecked = new AtomicLong(0);
+    private final java.util.List<String> momentMismatches = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    // Moves sent in the batch carrying the game's start, which are shown with the board as it was when that batch was cut
+    private final AtomicInteger movesWithGameStart = new AtomicInteger(-1);
 
     public HeadlessNetworkClient(String username, String hostname, int port) {
         this.username = username;
@@ -130,6 +135,20 @@ public class HeadlessNetworkClient implements AutoCloseable, IHasForgeLog {
 
     public long getEventStateMismatches() {
         return eventStateMismatches.get();
+    }
+
+    public long getMomentsChecked() {
+        return momentsChecked.get();
+    }
+
+    public int getMovesWithGameStart() {
+        return movesWithGameStart.get();
+    }
+
+    public java.util.List<String> getMomentMismatches() {
+        synchronized (momentMismatches) {
+            return new java.util.ArrayList<>(momentMismatches);
+        }
     }
 
     public forge.game.GameView getGameView() {
@@ -379,9 +398,28 @@ public class HeadlessNetworkClient implements AutoCloseable, IHasForgeLog {
                             tapEvent.tapped(), card.isTapped(), card);
                 }
             }
+            for (forge.game.event.GameEvent event : events) {
+                checkMoment(event);
+            }
+            if (events.stream().anyMatch(e -> e instanceof forge.game.event.GameEventGameStarted)) {
+                client.movesWithGameStart.set((int) events.stream().filter(e -> e instanceof forge.game.event.GameEventCardChangeZone).count());
+            }
             super.handleGameEvents(events);
             if (events.stream().anyMatch(e -> e instanceof forge.game.event.GameEventGameFinished)) {
                 gameFinishedEventSeen = true;
+            }
+        }
+
+        /** See {@link EventBoardCheck}. */
+        private void checkMoment(final forge.game.event.GameEvent event) {
+            if (!EventBoardCheck.applies(event)) {
+                return;
+            }
+            client.momentsChecked.incrementAndGet();
+            final String wrong = EventBoardCheck.check(event, getGameView());
+            if (wrong != null) {
+                client.momentMismatches.add(wrong);
+                netLog.warn("[MomentCheck] {}", wrong);
             }
         }
 

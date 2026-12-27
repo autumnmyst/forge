@@ -648,6 +648,9 @@ public class UnifiedNetworkHarness implements IHasForgeLog {
                 result.fullStateSyncsReceived += client.getFullStateSyncsReceived();
                 result.totalDeltaBytes += client.getTotalDeltaBytes();
                 result.eventStateMismatches += client.getEventStateMismatches();
+                result.momentsChecked += client.getMomentsChecked();
+                result.momentMismatches.addAll(client.getMomentMismatches());
+                result.movesWithGameStart = Math.max(result.movesWithGameStart, client.getMovesWithGameStart());
             }
             // Snapshot client-side state from first remote client for post-game assertions
             if (!remoteClients.isEmpty()) {
@@ -776,6 +779,11 @@ public class UnifiedNetworkHarness implements IHasForgeLog {
         public long fullStateSyncsReceived;
         public long totalDeltaBytes;
         public long eventStateMismatches;
+        /** Events a client checked against the board it showed them with, and what those that did not match found. */
+        public long momentsChecked;
+        public List<String> momentMismatches = new ArrayList<>();
+        /** The most moves a client was sent in the batch carrying the game's start, or -1 if none saw it. */
+        public int movesWithGameStart = -1;
 
         // Client-side state snapshot (from first remote client, for assertions)
         public int sendErrors;

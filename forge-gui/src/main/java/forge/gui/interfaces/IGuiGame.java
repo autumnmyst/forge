@@ -151,6 +151,20 @@ public interface IGuiGame {
         return false;
     }
 
+    /**
+     * Whether a batch of events should also be cut at each event an animation reads the
+     * board at, rather than only once the action is over.
+     * <p>
+     * Only matters to a GUI that is sent the game state with each batch, as a network client
+     * or a recording is. It applies a batch's state before handing over its events, so every
+     * event in a batch sees the board as it was at the batch's end: a creature that dealt its
+     * combat damage and died in the same action is already gone, and no longer attacking,
+     * when its damage is shown.
+     */
+    default boolean cutsBatchesAtMoments() {
+        return false;
+    }
+
     void handleGameEvent(GameEvent event);
     default void handleGameEvents(List<GameEvent> events) {
         for (GameEvent event : events) {

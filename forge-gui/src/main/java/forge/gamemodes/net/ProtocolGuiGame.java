@@ -523,6 +523,19 @@ public class ProtocolGuiGame extends NetworkGuiGame implements IHasForgeLog {
         if (currentYieldMessage() != null) awaitNextInput();
     }
 
+    /**
+     * Each batch carries the state as it stands when the batch is cut, and the client applies it
+     * before playing the batch's events, so the batches are cut wherever an event needs the board
+     * as it was. Only once events go out with deltas: before that they are sent bare, with no state.
+     * That starts with the batch carrying the game's start, which registers the objects, so the
+     * cuts start once it is waiting: otherwise the opening hands and mulligans all went out in one
+     * batch with the first priority.
+     */
+    @Override
+    public boolean cutsBatchesAtMoments() {
+        return !paused && initialSyncSent && (objectsRegistered || forwarder != null && forwarder.holdsGameStart());
+    }
+
     @Override
     public void handleGameEvent(GameEvent event) {
         handleGameEvents(List.of(event));
