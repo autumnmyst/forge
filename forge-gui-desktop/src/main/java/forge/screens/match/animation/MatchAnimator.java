@@ -36,11 +36,14 @@ import forge.game.event.GameEventManaPool;
 import forge.game.event.GameEventPlayerCounters;
 import forge.game.event.GameEventPlayerDamaged;
 import forge.game.event.GameEventPlayerLivesChanged;
+import forge.game.event.GameEventPlayerPriority;
 import forge.game.event.GameEventReplacementApplied;
 import forge.game.event.GameEventSpellAbilityCast;
 import forge.game.event.GameEventSpellRemovedFromStack;
 import forge.game.event.GameEventSpellResolved;
 import forge.game.event.GameEventSpellResolving;
+import forge.game.event.GameEventTurnEnded;
+import forge.game.event.GameEventTurnPhase;
 import forge.game.player.PlayerView;
 import forge.game.spellability.SpellAbilityView;
 import forge.game.spellability.StackItemView;
@@ -164,9 +167,8 @@ public final class MatchAnimator {
      */
     private final Map<Integer, AnimationStep> pendingArrivals = new HashMap<>();
 
-    /** Damage grouped by source, flushed on the next EDT pass. See {@link #flushDamage()}. */
+    /** The open damage burst, grouped by source. See {@link #closeDamageBurst()}. */
     private final Map<Integer, DamageGroup> pendingDamage = new LinkedHashMap<>();
-    private boolean damageFlushQueued;
 
     public MatchAnimator(final CMatchUI matchUI) {
         this.matchUI = matchUI;
@@ -224,6 +226,7 @@ public final class MatchAnimator {
     public void dispose() {
         clock.stop();
         modFlush.stop();
+        damageQuiet.stop();
         soundThread.shutdownNow();
         queue.skipAll();
         departing.clear();
@@ -320,6 +323,9 @@ public final class MatchAnimator {
             return;
         }
         try {
+            if (endsDamageBurst(ev)) {
+                closeDamageBurst();
+            }
             if (ev instanceof GameEventCardDamaged e) {
                 // Read here, on the game thread as the blow lands, not at flush time.
                 // Blocking counts as combat just as much as attacking does: this event
@@ -1917,6 +1923,12 @@ public final class MatchAnimator {
          * thread while the stack still held the object. By flush time it is gone.
          */
         private boolean fromStack;
+        /**
+         * Whether the source had something targeted on the stack when it struck. Asked as
+         * the blow lands for the same reason as {@link #fromStack}: the spell's resolution
+         * is announced straight after its damage, and that forgets the cast record.
+         */
+        private boolean targeting;
 
         DamageGroup(final CardView source) {
             this.source = source;
@@ -1943,6 +1955,7 @@ public final class MatchAnimator {
             claimTrail(playerTarget);
         }
         final boolean onStack = actsFromStack(source);
+        final boolean targeting = isTargeting(source);
         if (cardTarget != null) {
             // Hold the victim looking undamaged until the blow reaches it. Everything the
             // card shows is held together, so a planeswalker's loyalty and a creature's
@@ -1970,6 +1983,7 @@ public final class MatchAnimator {
             g.combat |= combat;
             g.attacking |= source.isAttacking();
             g.fromStack |= onStack;
+            g.targeting |= targeting;
             if (cardTarget != null) {
                 g.cardTargets.add(cardTarget);
             }
@@ -1978,46 +1992,86 @@ public final class MatchAnimator {
                 g.playerAmounts.merge(playerTarget.getId(), amount, Integer::sum);
             }
             g.total += amount;
-            if (damageFlushQueued) {
-                return;
+            if (damageBarrier == null) {
+                // Claim the slot now, on the game thread, before anything else can be queued.
+                // A creature dying to this damage is announced as a zone change whose refresh
+                // reaches the EDT independently, and with an empty queue that refresh runs
+                // straight away - so the creature faded out before the attacker had visibly
+                // reached it. Reserving here means the refresh piles up behind the strikes
+                // instead, and the blows land before their consequences.
+                damageBarrier = new AnimationStep("damage").reserved();
+                queue.enqueue(damageBarrier);
             }
-            damageFlushQueued = true;
-            // Claim the slot now, on the game thread, before anything else can be queued.
-            // A creature dying to this damage is announced as a zone change whose refresh
-            // reaches the EDT independently, and with an empty queue that refresh runs
-            // straight away - so the creature faded out before the attacker had visibly
-            // reached it. Reserving here means the refresh piles up behind the strikes
-            // instead, and the blows land before their consequences.
-            damageBarrier = new AnimationStep("damage").reserved();
-            queue.enqueue(damageBarrier);
         }
         clock.start();
-        // Same latch trick the batching event handler uses: everything the game thread
-        // emits before the EDT next runs lands in one group, which is exactly the window
-        // a single spell's damage occupies.
-        FThreads.invokeInEdtLater(this::flushDamage);
+        damageQuiet.restart();
     }
 
-    /** The slot the current damage burst will be spliced into; see {@link #recordDamage}. */
+    /** The slot the open damage burst will be spliced into; see {@link #recordDamage}. */
     private AnimationStep damageBarrier;
 
-    private void flushDamage() {
+    /**
+     * Whether this event closes the open damage burst: the burst is the damage dealt between
+     * two of these. A spell's damage is all dealt while it resolves and combat's all in its
+     * damage step, so both are over by the time a card dies of it, the spell finishes, or the
+     * step ends. What lands alongside damage - life totals, counters, triggers waiting for the
+     * stack - does not close it.
+     * <p>
+     * Closing on what the game announces, not on how long the announcements took, is what lets
+     * a network client or a replay group the same blows the host does. Theirs arrive in packets
+     * the GUI thread works through one at a time, and the old rule - one burst for whatever
+     * came before the GUI thread next ran - cut wherever it happened to run between two.
+     */
+    private static boolean endsDamageBurst(final GameEvent ev) {
+        return ev instanceof GameEventCardChangeZone
+                || ev instanceof GameEventSpellAbilityCast
+                || ev instanceof GameEventSpellResolving
+                || ev instanceof GameEventSpellResolved
+                || ev instanceof GameEventSpellRemovedFromStack
+                || ev instanceof GameEventPlayerPriority
+                || ev instanceof GameEventTurnPhase
+                || ev instanceof GameEventTurnEnded;
+    }
+
+    /**
+     * How long a damage burst is kept open with nothing more arriving, for damage nothing above
+     * follows straight away: a prompt raised in the middle of an effect holds the game until it
+     * is answered, and the blows already dealt should not wait that long.
+     */
+    private static final int DAMAGE_QUIET_MS = 50;
+
+    /** Closes the open burst once the damage stops; restarted by every blow. Fires on the EDT. */
+    private final Timer damageQuiet = createDamageQuietTimer();
+
+    private Timer createDamageQuietTimer() {
+        final Timer t = new Timer(DAMAGE_QUIET_MS, e -> closeDamageBurst());
+        t.setRepeats(false);
+        return t;
+    }
+
+    /** Turns the damage gathered so far into steps. Safe to call from either thread, with or without a burst open. */
+    private void closeDamageBurst() {
         final List<DamageGroup> groups;
         final AnimationStep barrier;
         synchronized (pendingDamage) {
-            damageFlushQueued = false;
             barrier = damageBarrier;
-            damageBarrier = null;
-            if (pendingDamage.isEmpty()) {
-                // Nothing to show after all, but the slot still has to be released or the
-                // queue sits on it until it times out.
-                if (barrier != null) {
-                    barrier.seal();
-                }
+            if (barrier == null) {
                 return;
             }
+            damageBarrier = null;
             groups = new ArrayList<>(pendingDamage.values());
             pendingDamage.clear();
+        }
+        damageQuiet.stop();
+        FThreads.invokeInEdtNowOrLater(() -> playDamage(groups, barrier));
+    }
+
+    private void playDamage(final List<DamageGroup> groups, final AnimationStep barrier) {
+        if (groups.isEmpty()) {
+            // Nothing to show after all, but the slot still has to be released or the
+            // queue sits on it until it times out.
+            barrier.seal();
+            return;
         }
         // A blocker's damage is the other half of a collision the attacker's strike
         // already shows. Rather than replaying it as its own exchange - a second beat,
@@ -2054,7 +2108,7 @@ public final class MatchAnimator {
             // Only an untargeted effect sweeps. A damage spell that names its victims
             // gets a beam to each of them however many there are; hitting several things
             // is not the same as hitting an area.
-            if (g.targetCount() >= AOE_TARGET_THRESHOLD && !isTargeting(g.source)) {
+            if (g.targetCount() >= AOE_TARGET_THRESHOLD && !g.targeting) {
                 enqueueAreaEffect(g, steps);
             } else {
                 enqueueDirectHits(g, counterHits, steps);
@@ -2063,9 +2117,7 @@ public final class MatchAnimator {
         // Into the slot claimed when the first blow was recorded, so these play ahead of
         // the board refresh that has been waiting behind it, and then release the queue.
         queue.enqueueBehind(barrier, steps);
-        if (barrier != null) {
-            barrier.seal();
-        }
+        barrier.seal();
         clock.start();
     }
 
