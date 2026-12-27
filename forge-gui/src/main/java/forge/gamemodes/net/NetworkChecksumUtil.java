@@ -8,6 +8,7 @@ import forge.game.phase.PhaseType;
 import forge.game.player.PlayerView;
 import forge.game.spellability.StackItemView;
 import forge.game.zone.ZoneType;
+import forge.gamemodes.net.server.DeltaSyncManager;
 import forge.trackable.Tracker;
 import forge.trackable.TrackableCollection;
 import forge.trackable.TrackableObject;
@@ -431,7 +432,7 @@ public final class NetworkChecksumUtil {
         if (tracker != null && tracker.isFrozen()) {
             Map<TrackableProperty, Object> delayed = tracker.getDelayedPropsFor(obj);
             if (delayed.containsKey(prop)) {
-                value = delayed.get(prop);
+                value = DeltaSyncManager.asStored(prop, delayed.get(prop));
             }
         }
         return value;

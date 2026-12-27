@@ -354,11 +354,20 @@ public class DeltaSyncManager implements IHasForgeLog {
         Tracker tracker = obj.getTracker();
         if (tracker == null || !tracker.isFrozen()) return;
         for (Map.Entry<TrackableProperty, Object> entry : tracker.getDelayedPropsFor(obj).entrySet()) {
-            delta.put(entry.getKey(), entry.getValue());
+            delta.put(entry.getKey(), asStored(entry.getKey(), entry.getValue()));
             if (dirtyProps != null) {
                 dirtyProps.add(entry.getKey());
             }
         }
+    }
+
+    /**
+     * A delayed value as the object will hold it once the freeze lifts: a property set to its default
+     * keeps no entry, which a delta carries as null. Sent as it was queued, a default reached a client
+     * that keeps every value it is sent, such as the web client's model, as a value the host never has.
+     */
+    public static Object asStored(TrackableProperty prop, Object value) {
+        return value == null || value.equals(prop.getDefaultValue()) ? null : value;
     }
 
     /**
