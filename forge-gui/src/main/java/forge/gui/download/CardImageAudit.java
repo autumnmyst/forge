@@ -9,37 +9,37 @@ import java.util.List;
 
 /**
  * Counts how many cached card and token images are stored as PNG (the maximum
- * resolution Scryfall offers) versus JPG (normal resolution), so the user can see
+ * resolution Scryfall offers) versus JPG or WebP (normal resolution), so the user can see
  * how much of their collection is already at full quality.
  */
 public final class CardImageAudit {
 
     private CardImageAudit() { }
 
-    /** PNG/JPG tally for one image directory. */
+    /** Tally by resolution for one image directory. */
     public static final class Counts {
         private int png;
-        private int jpg;
-        /** Paths of the JPG (normal resolution) images, relative to their cache directory. */
-        private final List<String> jpgNames = new ArrayList<>();
+        private int standard;
+        /** Paths of the normal-resolution images, relative to their cache directory. */
+        private final List<String> standardNames = new ArrayList<>();
 
         public int getPng() { return png; }
-        public int getJpg() { return jpg; }
-        public int getTotal() { return png + jpg; }
+        public int getStandard() { return standard; }
+        public int getTotal() { return png + standard; }
 
         public double getPngPercent() { return getTotal() == 0 ? 0d : png * 100d / getTotal(); }
-        public double getJpgPercent() { return getTotal() == 0 ? 0d : jpg * 100d / getTotal(); }
+        public double getStandardPercent() { return getTotal() == 0 ? 0d : standard * 100d / getTotal(); }
 
         /** The normal-resolution images, sorted. */
-        public List<String> getJpgNames() {
-            Collections.sort(jpgNames, String.CASE_INSENSITIVE_ORDER);
-            return jpgNames;
+        public List<String> getStandardNames() {
+            Collections.sort(standardNames, String.CASE_INSENSITIVE_ORDER);
+            return standardNames;
         }
 
         void add(Counts other) {
             png += other.png;
-            jpg += other.jpg;
-            jpgNames.addAll(other.jpgNames);
+            standard += other.standard;
+            standardNames.addAll(other.standardNames);
         }
     }
 
@@ -81,9 +81,9 @@ public final class CardImageAudit {
                 final String name = f.getName().toLowerCase();
                 if (name.endsWith(".png")) {
                     counts.png++;
-                } else if (name.endsWith(".jpg") || name.endsWith(".jpeg")) {
-                    counts.jpg++;
-                    counts.jpgNames.add(relative(root, f));
+                } else if (name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".webp")) {
+                    counts.standard++;
+                    counts.standardNames.add(relative(root, f));
                 }
             }
         }

@@ -268,7 +268,7 @@ public enum VSubmenuDownloaders implements IVSubmenu<CSubmenuDownloaders> {
         });
     }
 
-    /** Reports the PNG (max res) vs JPG (normal res) split of the cached images. */
+    /** Reports the PNG (max res) vs JPG/WebP (normal res) split of the cached images. */
     public void showCardImageResolutionAudit() {
         final FTextArea tar = new FTextArea("Scanning cached card images. Please wait...");
         tar.setOpaque(true);
@@ -312,12 +312,12 @@ public enum VSubmenuDownloaders implements IVSubmenu<CSubmenuDownloaders> {
 
     /** Lists the normal-resolution images, so they can be found and replaced. */
     private static void appendNames(StringBuilder sb, String label, CardImageAudit.Counts counts) {
-        final java.util.List<String> names = counts.getJpgNames();
+        final java.util.List<String> names = counts.getStandardNames();
         if (names.isEmpty()) {
             return;
         }
         sb.append("\n-------------------------------\n");
-        sb.append("NORMAL RESOLUTION (JPG) - ").append(label).append('\n');
+        sb.append("NORMAL RESOLUTION (JPG/WebP) - ").append(label).append('\n');
         sb.append("-------------------------------\n\n");
         for (final String n : names) {
             sb.append("    ").append(n).append('\n');
@@ -331,10 +331,10 @@ public enum VSubmenuDownloaders implements IVSubmenu<CSubmenuDownloaders> {
             sb.append("  no cached images\n\n");
             return;
         }
-        sb.append(String.format("  PNG (max res)     %d / %d   %.1f%%%n",
+        sb.append(String.format("  PNG (max res)          %d / %d   %.1f%%%n",
                 counts.getPng(), total, counts.getPngPercent()));
-        sb.append(String.format("  JPG (normal res)  %d / %d   %.1f%%%n%n",
-                counts.getJpg(), total, counts.getJpgPercent()));
+        sb.append(String.format("  JPG/WebP (normal res)  %d / %d   %.1f%%%n%n",
+                counts.getStandard(), total, counts.getStandardPercent()));
     }
 
     public void showLicensing() {

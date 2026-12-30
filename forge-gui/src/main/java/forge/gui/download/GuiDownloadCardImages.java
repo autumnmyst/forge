@@ -32,7 +32,7 @@ import java.util.TreeMap;
  */
 public class GuiDownloadCardImages extends GuiDownloadService {
     /** Scryfall image version for standard (normal) resolution. */
-    public static final String VERSION_STANDARD = "normal";
+    public static final String VERSION_STANDARD = "grid";
     /** Scryfall image version for the highest resolution available. */
     public static final String VERSION_MAX = "png";
 
@@ -52,7 +52,7 @@ public class GuiDownloadCardImages extends GuiDownloadService {
     private final String imageVersion;
 
     /** Max-resolution PNG destination -> the normal-resolution file it replaces. */
-    private final Map<String, String> supersededJpgs = new HashMap<>();
+    private final Map<String, String> supersededImages = new HashMap<>();
 
     /** File names in each card folder listed so far, for {@link ImageKeys#hasSavedCardImage}. */
     private final Map<String, Set<String>> folderFiles = new HashMap<>();
@@ -75,7 +75,10 @@ public class GuiDownloadCardImages extends GuiDownloadService {
         };
     }
 
-    /** Extension the downloaded file is stored under. */
+    /**
+     * Extension the downloaded file is asked for under. A standard-resolution image that
+     * arrives as WebP is saved as .webp instead, see {@link GuiDownloadService}.
+     */
     private String extension() {
         return mode == Mode.MISSING_STANDARD ? ".jpg" : ".png";
     }
@@ -147,10 +150,10 @@ public class GuiDownloadCardImages extends GuiDownloadService {
      */
     protected void removeSupersededImages() {
         int removed = 0;
-        for (final Map.Entry<String, String> entry : supersededJpgs.entrySet()) {
+        for (final Map.Entry<String, String> entry : supersededImages.entrySet()) {
             final File png = new File(entry.getKey());
-            final File jpg = new File(entry.getValue());
-            if (png.isFile() && png.length() > 0 && jpg.isFile() && jpg.delete()) {
+            final File old = new File(entry.getValue());
+            if (png.isFile() && png.length() > 0 && old.isFile() && old.delete()) {
                 removed++;
             }
         }
@@ -193,9 +196,11 @@ public class GuiDownloadCardImages extends GuiDownloadService {
             final String key = editionCode + "/" + collectorNumber + "_" + tokenName;
 
             final File dest;
+            File replaces = null;
             if (mode == Mode.UPGRADE_TO_MAX) {
                 if (tokenFile(key, ".png").isFile()) { continue; } // already max resolution
-                if (!tokenFile(key, ".jpg").isFile()) { continue; } // nothing cached to upgrade
+                replaces = standardFile(ForgeConstants.CACHE_TOKEN_PICS_DIR, key);
+                if (replaces == null) { continue; } // nothing cached to upgrade
                 dest = tokenFile(key, ".png");
             } else {
                 // Resolve the way the game does, not by exact path: an image cached under
@@ -215,8 +220,8 @@ public class GuiDownloadCardImages extends GuiDownloadService {
             if (candidates.isEmpty()) { continue; }
 
             downloads.put(dest.getAbsolutePath(), String.join(GuiDownloadService.URL_SEPARATOR, candidates));
-            if (mode == Mode.UPGRADE_TO_MAX) {
-                supersededJpgs.put(dest.getAbsolutePath(), tokenFile(key, ".jpg").getAbsolutePath());
+            if (replaces != null) {
+                supersededImages.put(dest.getAbsolutePath(), replaces.getAbsolutePath());
             }
         }
     }
@@ -236,7 +241,7 @@ public class GuiDownloadCardImages extends GuiDownloadService {
                 editionCode + "/" + tokenName,
                 tokenName };
         for (String k : keys) {
-            if (tokenFile(k, ".jpg").isFile() || tokenFile(k, ".png").isFile()) { return true; }
+            if (ImageKeys.getCachedFile(tokenFile(k, ".jpg")) != null) { return true; }
         }
         return false;
     }
@@ -256,11 +261,15 @@ public class GuiDownloadCardImages extends GuiDownloadService {
             if (cardFile(imageKey, ".png").isFile() || cardFile(fbKey, ".png").isFile()) { return; }
             // Upgrade whichever normal-resolution file is actually cached; if neither
             // is, the card is missing rather than outdated, so leave it alone.
-            final String cached = cardFile(imageKey, ".jpg").isFile() ? imageKey
-                    : cardFile(fbKey, ".jpg").isFile() ? fbKey : null;
+            String cachedKey = imageKey;
+            File cached = standardFile(ForgeConstants.CACHE_CARD_PICS_DIR, imageKey);
+            if (cached == null) {
+                cachedKey = fbKey;
+                cached = standardFile(ForgeConstants.CACHE_CARD_PICS_DIR, fbKey);
+            }
             if (cached == null) { return; }
-            dest = cardFile(cached, ".png");
-            replaces = cardFile(cached, ".jpg").getAbsolutePath();
+            dest = cardFile(cachedKey, ".png");
+            replaces = cached.getAbsolutePath();
         } else {
             // Skip anything already saved, under any name and extension the game displays,
             // in the set folder or one of its alias folders (8E vs 8ED) - a card fetched
@@ -276,8 +285,17 @@ public class GuiDownloadCardImages extends GuiDownloadService {
 
         downloads.put(dest.getAbsolutePath(), url);
         if (replaces != null) {
-            supersededJpgs.put(dest.getAbsolutePath(), replaces);
+            supersededImages.put(dest.getAbsolutePath(), replaces);
         }
+    }
+
+    /** The standard-resolution file cached for a key, or null. */
+    private static File standardFile(String dir, String key) {
+        for (final String ext : new String[] { ".jpg", ".webp" }) {
+            final File file = new File(dir, key + ext);
+            if (file.isFile()) { return file; }
+        }
+        return null;
     }
 
     private static File cardFile(String key, String ext) {

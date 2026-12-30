@@ -95,7 +95,7 @@ public class GuiDownloadCardImagesBulk extends GuiDownloadCardImages {
     private static Map<String, String[]> loadBulkIndex() {
         try {
             final String info = readAll(BULK_INFO_URL);
-            final String uri = extract(info, "\"download_uri\":\"");
+            final String uri = extract(info, "\"jsonl_download_uri\":\"");
             if (uri == null) {
                 return null;
             }
@@ -103,7 +103,7 @@ public class GuiDownloadCardImagesBulk extends GuiDownloadCardImages {
             try (BufferedReader reader = openReader(uri)) {
                 String line;
                 while ((line = reader.readLine()) != null) {
-                    // The bulk file is a JSON array with exactly one card object per line.
+                    // One card object per line.
                     if (line.length() < 32 || line.charAt(0) != '{') {
                         continue;
                     }
@@ -233,7 +233,8 @@ public class GuiDownloadCardImagesBulk extends GuiDownloadCardImages {
         conn.setConnectTimeout(30000);
         conn.setReadTimeout(120000);
         InputStream in = conn.getInputStream();
-        if ("gzip".equalsIgnoreCase(conn.getContentEncoding())) {
+        // The bulk file is itself a gzip file, which is not announced as an encoding
+        if ("gzip".equalsIgnoreCase(conn.getContentEncoding()) || "application/gzip".equalsIgnoreCase(conn.getContentType())) {
             in = new GZIPInputStream(in, 1 << 16);
         }
         return new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 1 << 20);
